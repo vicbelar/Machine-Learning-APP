@@ -1,8 +1,10 @@
-# PERLA · Report 1: the data stage
+# PERLA · Report 1 (the data) and the model
 
 Course: M6 Machine Learning and IoT apps. Team 6, group 604.
 
-Project: **PERLA** (Plataforma Electromiográfica de Rehabilitación Lúdica Adaptativa), a rehabilitation game for children with cerebral palsy at Instituto Nuevo Amanecer. In PERLA, the child closes the hand and a robotic turtle moves. Today the turtle moves when the RMS of one surface EMG channel passes a threshold. Here we build the data to replace that threshold with a model: **tell a contraction of the forearm muscles from rest, with one muscle signal of the forearm.**
+Project: **PERLA** (Plataforma Electromiográfica de Rehabilitación Lúdica Adaptativa), a rehabilitation game for children with cerebral palsy at Instituto Nuevo Amanecer. In PERLA, the child closes the hand and a robotic turtle moves. Before this work, the turtle moved when the RMS of one surface EMG channel passed a threshold set by hand. Here we build the data and train a model to replace that threshold: **tell a contraction of the forearm muscles from rest, with one muscle signal of the forearm.**
+
+**Result:** the chosen model (one RMS threshold of 37.2 mV on 250 ms windows) is **82.8 % right** on two sessions it never saw (goal: more than 75 %). It runs on the ESP32 as plain C, and it moved the turtle in a live test on 23 November 2026.
 
 ## The team
 
@@ -10,13 +12,13 @@ Project: **PERLA** (Plataforma Electromiográfica de Rehabilitación Lúdica Ada
 |---|---|---|---|
 | M01 | @LupitaMotaReyes | Data and metadata, cue video and photos | Claude |
 | M02 | @vicbelar @vbeaawss | Recording app (Captura ML), cue video and photos, Readme | Claude |
-| M03 | @a00842656-spec | Trial protocol in the app, quality report, Readme, ESP32 firmware | Claude |
+| M03 | @a00842656-spec | Trial protocol in the app, quality report, Readme, ESP32 firmware, ML code (`code/`), model in C, whale monitor | Claude |
 | M04 | @a01567262-sys | Readme, Decisions, rationale, AI screenshot| Claude |
 
 
 Every member has at least one commit. See the commit list of this repository. We measure one person, member M02. In the data that person has the code P01.
 
-## The six parts
+## The eight parts
 
 ### 1. Data acquisition
 24 recordings, 120 trials, 6 sessions, 1 person. Disposable Ag/AgCl gel electrodes about 2 cm apart. One channel of surface EMG on the finger flexors and the flexor carpi radialis of the right forearm, with the PERLA circuit (AD620 instrumentation amplifier with a total gain of 10, 8th-order band-pass 10 to 300 Hz, 8th-order notch at 60 Hz, offset to 1.65 V) and an ESP32 that samples at **1000 Hz** with a hardware timer. The ESP32 sends two channels over Bluetooth to our web app [Captura ML](https://vicbelar.github.io/Machine-Learning-APP/) (its code is in this repository, see `APP.md`):
@@ -66,8 +68,41 @@ Limit: the model is built and tested on one adult and one movement. We do not cl
 
 **Evidence:** the column `set` of `data/metadata.csv`, `code/train_model.py`, `results/selection.md` and `results/test_result.md`.
 
+### 7. Features and model
+We do all the machine learning with our own Python code in VS Code (`code/`), not with Edge Impulse, so every step is a few lines we can read and every change is one commit with its new results.
+
+The signal `emg_mV` is cut into windows of 250 ms. Each window gives two features: the root mean square (RMS) and the waveform length (WL). We compare three models on the training sessions only, with "leave one session out" (train on three of S01 to S04, score on the fourth), and we score them with balanced accuracy, because there are more rest windows than movement windows:
+
+| Model | Mean balanced accuracy (S01 to S04) |
+|---|---|
+| One threshold on the RMS | **83.7 %** |
+| Logistic regression | 81.9 % |
+| Small neural network (1 hidden layer of 8) | 83.5 % |
+
+The three are close, so we keep the simplest one: the RMS threshold (37.2 mV). We then opened S05 and S06 once:
+
+| | Value |
+|---|---|
+| Accuracy | **82.8 %** (S05 83.9 %, S06 81.6 %) |
+| Balanced accuracy | 82.0 % |
+| Rest windows right | 560 of 640 |
+| Movement windows right | 367 of 480 |
+
+Most errors are movement windows called rest, at the start and the end of each contraction. All models drop to about 70 % when S04 is left out, the session with the most noise at rest.
+
+To repeat our numbers: `pip install numpy scikit-learn matplotlib`, then `python code/train_model.py` (model choice) and `python code/train_model.py --test threshold` (the one test).
+
+**Evidence:** `DECISIONS.md`, `figures/two_features.png`, `results/selection.md`, `results/test_result.md`.
+
+### 8. The model on the ESP32 and the live test
+`code/train_model.py --test` writes the chosen model as plain C in `firmware/emg_model/emg_model.h` (TinyML, no library): `emg_features()` computes the RMS and the WL of a window and `emg_model_predict()` answers 1 (mover) or 0 (reposo). On the training windows the C math gives the same answer as Python in 100 % of the windows. The EMG board runs the model and sends the answer by ESP-NOW to the turtle and to the whale monitor (the WT32-SC01 Plus screen of PERLA). The threshold of 37.2 mV is the starting value; the calibration of the whale monitor can adjust it for each person.
+
+Live test, 23 November 2026, on member M02 (P01, the person of the dataset), two days after the last session and with new electrodes: each time the person contracted the forearm, the turtle moved, almost every time, and it stayed still at rest.
+
+**Evidence:** `firmware/emg_model/emg_model.h`, the live test video (submitted in Canvas).
+
 ## What comes next
-We do all the machine learning with our own Python code in VS Code (`code/`), not with Edge Impulse. This way we see every step, every change to a feature or to the model is one commit with its new results, and we can work with our AI tool on the same code. To repeat our numbers: `pip install numpy scikit-learn matplotlib`, then `python code/train_model.py`. Our decisions about the tool, the features, the model and the route are in `DECISIONS.md`. The rationale of each member is in `rationale/`, and a screenshot of each member's AI tool is in `ai-tools/`.
+Save one record per session in Firebase Cloud Firestore (see `DECISIONS.md`, part 9). Our decisions about the tool, the features, the model and the route are in `DECISIONS.md`. The rationale of each member is in `rationale/`, and a screenshot of each member's AI tool is in `ai-tools/`.
 
 ## How to repeat our recording
 Read `PROTOCOL.md`. Load `firmware/EMG_Captura_BLE` on the ESP32, open the app [Captura ML](https://vicbelar.github.io/Machine-Learning-APP/) in Chrome (how to use it: `APP.md`), and use the same protocol values. It is enough to record the same way without asking us.
@@ -78,7 +113,7 @@ Read `PROTOCOL.md`. Load `firmware/EMG_Captura_BLE` on the ESP32, open the app [
 |---|---|
 | `data/raw/P01_Sxx_Ryy.csv` | one recording: `time_ms`, `raw_mV`, `emg_mV`, `label` (reposo, aviso, mover, entre), `trial` |
 | `data/metadata.csv` | one row per recording, see `DATA-DICTIONARY.md` |
-| `ml_data_divided/` | one file per window of each kept trial, already divided by session into `training/` (S01 to S04) and `testing/` (S05 and S06); `code/train_model.py` reads `data/raw/` directly, so this folder is only to look at the windows |
+| `ml_data_divided/` | two files per kept trial, one `reposo.*` and one `mover.*` segment, already divided by session into `training/` (S01 to S04, 160 files) and `testing/` (S05 and S06, 80 files); `code/train_model.py` reads `data/raw/` directly and cuts its own 250 ms windows, so this folder is only to look at the segments |
 | `QUALITY-REPORT.md` | rejected trials and the reason, noise at rest and in movement |
 | `code/check_quality.py` | checks the rule again from `data/raw/`, without the app |
 | `code/make_figures.py` | makes `figures/one_recording_marked.png` and `figures/two_features.png` from `data/raw/` (training sessions only) |
@@ -86,7 +121,7 @@ Read `PROTOCOL.md`. Load `firmware/EMG_Captura_BLE` on the ESP32, open the app [
 | `results/` | `selection.md` (model choice, training only) and `test_result.md` (the one test on S05 and S06: 82.8 % right) |
 | `firmware/emg_model/emg_model.h` | the chosen model (RMS threshold) in C for the ESP32 |
 | `index.html`, `app.js`, `style.css`, `APP.md` | the recording app Captura ML and how to use it |
-| `firmware/` | the ESP32 code that reads the EMG and sends it to the app |
+| `firmware/EMG_Captura_BLE/` | the ESP32 code that reads the EMG and sends it to the app |
 | `cue/`, `figures/` | cue video, electrode photos (no faces), figures |
 
 ## Versions
@@ -95,5 +130,8 @@ Two versions are marked on GitHub: **v0-first** and **v1-report**. See `CHANGELO
 ## Where we searched
 - Merletti R. *Standards for Reporting EMG Data*. ISEK, 1999. And Merletti R, Cerone GL. Tutorial: surface EMG detection, conditioning and pre-processing: best practices. *J Electromyogr Kinesiol* 54:102440, 2020. https://doi.org/10.1016/j.jelekin.2020.102440
 - Hermens HJ and others. Development of recommendations for SEMG sensors and sensor placement procedures. *J Electromyogr Kinesiol* 10(5):361–374, 2000. https://doi.org/10.1016/S1050-6411(00)00027-4
+- Hudgins B, Parker P, Scott RN. A new strategy for multifunction myoelectric control. *IEEE Trans Biomed Eng* 40(1):82–94, 1993. https://doi.org/10.1109/10.204774
+- Phinyomark A, Phukpattaranont P, Limsakul C. Feature reduction and selection for EMG signal classification. *Expert Syst Appl* 39(8):7420–7431, 2012. https://doi.org/10.1016/j.eswa.2012.01.102
+- scikit-learn user guide. https://scikit-learn.org/stable/user_guide.html
 - Riascos Salas J, Molinas M, Lotte F. Machine learning methods for BCI: challenges, pitfalls and promises. ESANN 2024. https://www.esann.org/sites/default/files/proceedings/2024/ES2024-4.pdf
 - Wilson G and others. Good enough practices in scientific computing. *PLOS Comput Biol* 13(6):e1005510, 2017. https://doi.org/10.1371/journal.pcbi.1005510
