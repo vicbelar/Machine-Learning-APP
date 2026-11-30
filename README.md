@@ -95,11 +95,11 @@ To repeat our numbers: `pip install numpy scikit-learn matplotlib`, then `python
 **Evidence:** `DECISIONS.md`, `figures/two_features.png`, `results/selection.md`, `results/test_result.md`.
 
 ### 8. The model on the ESP32 and the live test
-`code/train_model.py --test` writes the chosen model as plain C in `firmware/emg_model/emg_model.h` (TinyML, no library): `emg_features()` computes the RMS and the WL of a window and `emg_model_predict()` answers 1 (mover) or 0 (reposo). On the training windows the C math gives the same answer as Python in 100 % of the windows. The EMG board runs the model and sends the answer by ESP-NOW to the turtle and to the whale monitor (the WT32-SC01 Plus screen of PERLA). The threshold of 37.2 mV is the starting value; the calibration of the whale monitor can adjust it for each person.
+`code/train_model.py --test` writes the chosen model as plain C in `firmware/emg_model/emg_model.h` (TinyML, no library): `emg_features()` computes the RMS and the WL of a window and `emg_model_predict()` answers 1 (mover) or 0 (reposo). On the training windows the C math gives the same answer as Python in 100 % of the windows. The sketch `firmware/EMG_Modelo/` runs the model on the ESP32 of the EMG circuit: the same filters as `EMG_Captura_BLE` (so the model sees the signal it was trained on), one window of 250 ms, `emg_features()` and `emg_model_predict()` on the board. The built-in LED turns on when the model says mover, and the Serial Monitor prints each answer. It also sends the RMS envelope and the answer by ESP-NOW to the whale monitor (the WT32-SC01 Plus screen of PERLA), so the whale and the turtle keep working. After a new training, copy `firmware/emg_model/emg_model.h` into `firmware/EMG_Modelo/` again.
 
-Live test, 23 November 2026, on member M02 (P01, the person of the dataset), two days after the last session and with new electrodes: each time the person contracted the forearm, the turtle moved, almost every time, and it stayed still at rest.
+Live test, 23 November 2026, on member M02 (P01, the person of the dataset), two days after the last session and with new electrodes. In this test the whale monitor decided the contraction with the same kind of rule (RMS above a threshold), with the threshold set for the person by its calibration: each time the person contracted the forearm, the turtle moved, almost every time, and it stayed still at rest.
 
-**Evidence:** `firmware/emg_model/emg_model.h`, the live test video (submitted in Canvas).
+**Evidence:** `firmware/emg_model/emg_model.h`, `firmware/EMG_Modelo/`, the live test video (submitted in Canvas).
 
 ## What comes next
 Save one record per session in Firebase Cloud Firestore (see `DECISIONS.md`, part 9). Our decisions about the tool, the features, the model and the route are in `DECISIONS.md`. The rationale of each member is in `rationale/`, and a screenshot of each member's AI tool is in `ai-tools/`.
@@ -121,7 +121,8 @@ Read `PROTOCOL.md`. Load `firmware/EMG_Captura_BLE` on the ESP32, open the app [
 | `results/` | `selection.md` (model choice, training only) and `test_result.md` (the one test on S05 and S06: 82.8 % right) |
 | `firmware/emg_model/emg_model.h` | the chosen model (RMS threshold) in C for the ESP32 |
 | `index.html`, `app.js`, `style.css`, `APP.md` | the recording app Captura ML and how to use it |
-| `firmware/EMG_Captura_BLE/` | the ESP32 code that reads the EMG and sends it to the app |
+| `firmware/EMG_Captura_BLE/` | the ESP32 code that reads the EMG and sends it to the app (to record the dataset) |
+| `firmware/EMG_Modelo/` | the ESP32 code that runs the model on the board (`emg_model.h`) and sends its answer to the whale monitor |
 | `cue/`, `figures/` | cue video, electrode photos (no faces), figures |
 
 ## Versions
