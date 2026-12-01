@@ -99,6 +99,31 @@
         <p class="muted small" id="plotLegend"></p>
       </div>
 
+      <div id="liveCard" class="card" hidden>
+        <h2>Prueba del modelo en vivo</h2>
+        <p id="liveInfo" class="small"></p>
+        <div class="live-row">
+          <div id="liveState" class="live-state">—</div>
+          <div class="live-rms">
+            <div class="small muted">RMS de los últimos 250 ms</div>
+            <div id="liveRms" class="live-rms-val">—</div>
+            <div class="rms-bar"><div id="liveRmsBar"></div><span class="rms-thr"></span></div>
+            <div id="liveThr" class="small muted"></div>
+          </div>
+        </div>
+        <div id="liveCue" class="metronome" hidden></div>
+        <p id="liveProgress" class="center small muted"></p>
+        <p id="liveStats" class="center small"></p>
+        <div class="row gap wrap live-actions">
+          <select id="liveTrials" aria-label="Trials de la prueba"></select>
+          <button id="btnLiveStart" class="btn primary">Iniciar prueba guiada</button>
+          <button id="btnLiveStop" class="btn ghost" hidden>Detener</button>
+        </div>
+        <p class="small muted">La prueba repite el protocolo y compara cada decisión del ESP32 con la fase en la que
+          estaba la persona. Al terminar se guarda aquí (CSV y reporte para la evidencia) y se sube a la nube.</p>
+        <div id="liveHistory" class="list"></div>
+      </div>
+
       <div id="protoCard" class="card" hidden>
         <h2>Protocolo</h2>
         <p id="protoSummary" class="small"></p>

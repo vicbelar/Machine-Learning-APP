@@ -238,3 +238,21 @@ details summary { cursor: pointer; color: var(--sea); font-weight: 800; font-siz
 }
 
 [hidden] { display: none !important; }
+
+/* ---------- prueba del modelo en vivo ---------- */
+.live-row { display: flex; gap: 14px; align-items: stretch; flex-wrap: wrap; }
+.live-state {
+  flex: 1 1 200px; min-height: 96px; border-radius: 18px; border: 2px solid var(--line); background: #f7fbfd;
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  font-family: 'Lilita One', 'Nunito', sans-serif; font-size: 2rem; color: var(--muted);
+  transition: background .12s, border-color .12s, color .12s;
+}
+.live-state.off { color: var(--navy); }
+.live-state.on { background: var(--ok); border-color: var(--ok); color: #fff; }
+.live-rms { flex: 1 1 200px; display: flex; flex-direction: column; gap: 4px; justify-content: center; }
+.live-rms-val { font-size: 1.6rem; font-weight: 800; }
+.rms-bar { position: relative; height: 14px; border-radius: 999px; background: var(--sea-soft); overflow: hidden; }
+.rms-bar > div { height: 100%; width: 0; background: var(--sea); transition: width .12s; }
+.rms-bar > div.on { background: var(--ok); }
+.rms-bar .rms-thr { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: var(--navy); }
+.live-actions select { width: auto; }

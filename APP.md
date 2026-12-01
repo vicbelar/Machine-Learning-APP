@@ -16,6 +16,25 @@ Las carpetas se pueden quitar (✕), renombrar (✏️) o agregar (*+ Agregar ot
 Los datos **no se guardan en el ESP**: se guardan en el navegador que está viendo la señal (IndexedDB).
 No se borran al cerrar la página, pero sí si borras los datos del sitio en Chrome. **Descarga el ZIP al terminar cada sesión.**
 
+## Prueba del modelo en vivo (entrega final)
+
+1. Carga en el ESP32 del EMG el firmware **`firmware/EMG_Modelo_BLE`** (el de grabar, `EMG_Captura_BLE`, no cambia).
+   El ESP32 corre el modelo del Report 1 (`firmware/emg_model/emg_model.h`: RMS de 250 ms > 37.2 mV = contracción),
+   prende su **LED azul** cuando detecta contracción y manda cada decisión por Bluetooth (`Ballena-EMG-Modelo`).
+2. En la app, abre el proyecto y pulsa **Conectar**. La tarjeta **Prueba del modelo en vivo** muestra la decisión del
+   ESP32 (CONTRACCIÓN / REPOSO) y el RMS contra el umbral. Con **Simulador** se puede practicar sin la placa.
+3. **Iniciar prueba guiada** (5, 10 o 15 trials) repite el protocolo con pitidos y califica cada decisión contra la fase
+   en la que estaba la persona. Igual que en el entrenamiento, solo cuentan las ventanas completas de reposo o de
+   contracción (no las de aviso, las del reposo justo después ni las que cruzan un cambio de fase).
+4. Al terminar, la prueba queda en la tarjeta con su % de aciertos y dos descargas para la evidencia: **CSV** (cada
+   ventana: fase, clase esperada, respuesta del modelo, RMS) y **Reporte** (resumen). También se sube a Firestore
+   (colección `pruebas_en_vivo`); si no hay internet o la base de datos no existe, queda pendiente.
+
+**Subir el firmware.** `arduino-cli compile -b esp32:esp32:esp32:PartitionScheme=huge_app -u -p COMx firmware/EMG_Modelo_BLE`.
+Si falla con *"Invalid head of packet (0x00)"* (nos pasó con un ESP32 con chip USB CP210x y esptool 5), sube con esptool 4.8:
+`pip install esptool==4.8.1`, compila con `--output-dir build_modelo` y luego
+`python -m esptool --chip esp32 --port COMx --baud 460800 write_flash -z 0x0 build_modelo/EMG_Modelo_BLE.ino.merged.bin`.
+
 ## Proyectos EMG (PERLA): protocolo del curso
 
 Los proyectos EMG nuevos siguen el método del Report 1 (una persona, **un movimiento**, dos clases: movimiento y reposo):

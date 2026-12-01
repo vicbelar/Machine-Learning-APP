@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-01 (final delivery)
+- Live test of the model in the app: `firmware/EMG_Modelo_BLE/` runs the model on the ESP32 and sends each decision by
+  Bluetooth; the card *Prueba del modelo en vivo* of Captura ML runs a guided test with the protocol of the dataset,
+  scores it with the same rule as training and exports a CSV and a report (`APP.md`).
+- `firmware/EMG_Modelo/`: the EMG input is pin D34, the same as `EMG_Captura_BLE` (it said 35).
+- Added `individual/`: guide, facts and glossary (English → Spanish) for the individual part.
+- Added the video of the live test: https://youtu.be/4UGfItZuQ5c
+
 ## 2026-11-23
 - Renamed the folder `edge_impulse/` to `ml_data_divided/`, because we no longer use Edge Impulse: we do the machine learning in Python (`code/`, see `DECISIONS.md`). The files inside did not change. The app now exports the windows with this name too.
 - Added the dataset: `data/raw/` (24 recordings, untouched), `data/metadata.csv`, `QUALITY-REPORT.md` and `edge_impulse/` (160 training and 80 testing windows), exported by the app.

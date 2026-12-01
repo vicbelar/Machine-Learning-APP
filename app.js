@@ -270,13 +270,16 @@ const Cloud = {
   toFields(o) {
     const f = {};
     for (const [k, v] of Object.entries(o)) {
-      f[k] = Number.isInteger(v) ? { integerValue: String(v) } : { stringValue: String(v ?? '') };
+      f[k] = Number.isInteger(v) ? { integerValue: String(v) }
+        : (typeof v === 'number' && Number.isFinite(v)) ? { doubleValue: v } : { stringValue: String(v ?? '') };
     }
     return f;
   },
   fromFields(f) {
     const o = {};
-    for (const [k, v] of Object.entries(f || {})) o[k] = 'integerValue' in v ? Number(v.integerValue) : v.stringValue ?? '';
+    for (const [k, v] of Object.entries(f || {})) {
+      o[k] = 'integerValue' in v ? Number(v.integerValue) : 'doubleValue' in v ? Number(v.doubleValue) : v.stringValue ?? '';
+    }
     return o;
   },
   async req(method, path, body) {
@@ -299,12 +302,21 @@ const Cloud = {
     this.lsSet('cloudPending', p);
     return this.flush();
   },
+  // Cualquier otro documento (p. ej. las pruebas en vivo del modelo, colección "pruebas_en_vivo")
+  pushDoc(collection, id, doc) {
+    const p = this.pending();
+    p[id] = { _collection: collection, doc };
+    this.lsSet('cloudPending', p);
+    return this.flush();
+  },
   async flush() {
     const p = this.pending();
     let sent = 0;
-    for (const [id, doc] of Object.entries(p)) {
+    for (const [id, v] of Object.entries(p)) {
+      const col = v._collection || CLOUD.collection;
+      const doc = v._collection ? v.doc : v;
       try {
-        await this.req('PATCH', `/${CLOUD.collection}/${encodeURIComponent(id)}`, { fields: this.toFields(doc) });
+        await this.req('PATCH', `/${col}/${encodeURIComponent(id)}`, { fields: this.toFields(doc) });
         const now = this.pending(); delete now[id]; this.lsSet('cloudPending', now);
         sent++;
       } catch (e) { this.error = e.message; break; }
@@ -312,10 +324,10 @@ const Cloud = {
     if (sent) { this.error = ''; await this.refresh(); }
     return sent;
   },
-  async remove(id) {
+  async remove(id, collection = CLOUD.collection) {
     const p = this.pending();
     if (p[id]) { delete p[id]; this.lsSet('cloudPending', p); }
-    try { await this.req('DELETE', `/${CLOUD.collection}/${encodeURIComponent(id)}`); } catch (e) { toast('No se pudo borrar del historial del equipo: ' + e.message, 4000); }
+    try { await this.req('DELETE', `/${collection}/${encodeURIComponent(id)}`); } catch (e) { toast('No se pudo borrar del historial del equipo: ' + e.message, 4000); }
   },
   async refresh() {
     try {
@@ -358,6 +370,253 @@ function renderHistory() {
 }
 
 // ---------------------------------------------------------------------------
+// Prueba del modelo en vivo
+// El ESP32 (firmware EMG_Modelo_BLE) decide cada 250 ms con el modelo del Report 1 y manda la decisión.
+// La prueba guiada repite el protocolo (Reposo -> Prepárate -> CONTRACCIÓN -> Reposo) y compara cada decisión
+// con la fase en la que estaba la persona. Como en el entrenamiento, solo cuentan las ventanas que caen
+// completas en "reposo" o en "mover"; las de aviso, entre y las que cruzan un cambio de fase no se califican.
+// ---------------------------------------------------------------------------
+const SIM_MODEL = { threshold: 37.2, win: 250 };   // igual que firmware/emg_model/emg_model.h (solo el simulador)
+const LIVE_TRIALS = [5, 10, 15];
+
+const live = {
+  model: null,          // { threshold, win } que mandó el ESP32 (#MODEL) o el simulador
+  last: null,           // última decisión { rms, pred, at }
+  active: false, counting: false, countTimer: null,
+  protocol: null, startFrame: 0, totalFrames: 0, startedAt: 0, lostAtStart: 0,
+  rows: [], lastPh: -1, lastTrial: -1,
+
+  setModel(threshold, win) { this.model = { threshold, win: win || 250 }; renderLive(); },
+  reset() { this.model = null; this.last = null; renderLive(); },
+
+  onDecision(end, rms, pred) {
+    this.last = { rms, pred, at: performance.now() };
+    if (this.active) this.score(end, rms, pred);
+    renderLiveState();
+  },
+
+  // Califica una ventana [end - win, end) contra la fase del protocolo en ese momento
+  score(end, rms, pred) {
+    const win = this.model?.win || 250, fs = stream.fs, p = this.protocol;
+    const a = end - win - this.startFrame, b = end - this.startFrame;
+    if (a < 0 || b > this.totalFrames) return;
+    const pa = phaseAt(a / fs, p), pb = phaseAt((b - 1) / fs, p);
+    const same = pa.ph === pb.ph && pa.trial === pb.trial;
+    const expected = same && (pa.ph === 0 || pa.ph === 2) ? (pa.ph === 2 ? 1 : 0) : null;
+    this.rows.push({
+      window: this.rows.length + 1, start_ms: Math.round((a * 1000) / fs), end_ms: Math.round((b * 1000) / fs),
+      trial: pa.trial + 1, phase: same ? PHASE_LABELS[pa.ph] : 'cambio de fase',
+      expected, model: pred ? 1 : 0, rms_mV: Math.round(rms * 10) / 10,
+    });
+    renderLiveStats();
+  },
+
+  stats(rows) {
+    const r = rows.filter((x) => x.expected !== null);
+    const rest = r.filter((x) => x.expected === 0), move = r.filter((x) => x.expected === 1);
+    const ok = (a) => a.filter((x) => x.model === x.expected).length;
+    const restOk = ok(rest), moveOk = ok(move);
+    const pct = (a, b) => (b ? a / b : NaN);
+    return {
+      n: r.length, ok: restOk + moveOk, acc: pct(restOk + moveOk, r.length),
+      restN: rest.length, restOk, moveN: move.length, moveOk,
+      bal: rest.length && move.length ? (restOk / rest.length + moveOk / move.length) / 2 : NaN,
+    };
+  },
+
+  start() {
+    if (!stream.mode) { toast('Primero conecta el ESP32 (o usa el simulador)'); return; }
+    if (!this.model) { toast('Este ESP32 no manda decisiones del modelo: carga el firmware EMG_Modelo_BLE', 5000); return; }
+    const trials = Number($('liveTrials').value) || 10;
+    this.protocol = { ...state.project.protocol, trials };
+    this.rows = [];
+    this.counting = true;
+    $('liveCue').hidden = false;
+    $('liveCue').className = 'metronome count';
+    setLiveUI(true);
+    let n = COUNTDOWN_S;
+    $('liveCue').textContent = n;
+    recorder.beep(660);
+    this.countTimer = setInterval(() => {
+      n--;
+      if (n > 0) { $('liveCue').textContent = n; recorder.beep(660); return; }
+      clearInterval(this.countTimer); this.countTimer = null;
+      this.counting = false;
+      this.startFrame = stream.frameCount();
+      this.totalFrames = Math.round(this.protocol.trials * trialLen(this.protocol) * stream.fs);
+      this.startedAt = Date.now();
+      this.lostAtStart = stream.lost;
+      this.lastPh = -1; this.lastTrial = -1;
+      this.active = true;
+      renderLiveStats();
+    }, 1000);
+  },
+
+  // Se llama en cada cuadro de la pantalla: fase actual, avance y fin de la prueba
+  tick() {
+    if (!this.active) return;
+    const p = this.protocol, fs = stream.fs;
+    const pos = stream.frameCount() - this.startFrame;
+    if (pos >= this.totalFrames) { this.finish(); return; }
+    const { trial, ph } = phaseAt(pos / fs, p);
+    const stalled = performance.now() - stream.lastDataAt > 1500;
+    $('liveProgress').textContent = stalled ? 'No llegan datos del dispositivo…'
+      : `Trial ${trial + 1} / ${p.trials} · faltan ${((this.totalFrames - pos) / fs).toFixed(0)} s`;
+    if (ph === this.lastPh && trial === this.lastTrial) return;
+    this.lastPh = ph; this.lastTrial = trial;
+    const cue = $('liveCue');
+    cue.textContent = ['Reposo', 'Prepárate', p.cue_text || 'CONTRACCIÓN', 'Reposo'][ph];
+    cue.className = 'metronome recording' + (ph === 1 ? ' warn' : ph === 2 ? ' move' : '');
+    if (ph === 1) recorder.beep(660);
+    else if (ph === 2) recorder.beep(990, 0.15);
+    else if (ph === 3) recorder.beep(520);
+  },
+
+  stop(msg) {
+    if (this.countTimer) { clearInterval(this.countTimer); this.countTimer = null; }
+    this.active = false; this.counting = false;
+    setLiveUI(false);
+    if (msg) toast(msg);
+  },
+
+  finish() {
+    const p = this.protocol;
+    this.stop();
+    recorder.beep(520, 0.25);
+    const st = this.stats(this.rows);
+    const prev = liveTests();
+    const test = {
+      id: uid(), createdAt: this.startedAt, project: state.project.name, participant: p.participant,
+      number: prev.filter((t) => t.project === state.project.name).length + 1,
+      source: stream.mode === 'sim' ? 'simulador' : 'ESP32', device: stream.devName,
+      model: 'RMS threshold (Report 1)', threshold_mV: this.model.threshold, window_ms: Math.round((this.model.win * 1000) / stream.fs),
+      trials: p.trials, rest_s: p.rest_s, warning_s: p.warning_s, move_s: p.move_s, between_s: p.between_s,
+      windows_scored: st.n, correct: st.ok, accuracy: st.acc, balanced_accuracy: st.bal,
+      rest_windows: st.restN, rest_correct: st.restOk, move_windows: st.moveN, move_correct: st.moveOk,
+      lost_samples: stream.lost - this.lostAtStart, recorded_by: Cloud.who || '',
+      rows: this.rows,
+    };
+    try { localStorage.setItem('liveTests', JSON.stringify([test, ...prev].slice(0, 50))); } catch (_) { /* sin almacenamiento */ }
+    const { rows, ...summary } = test;
+    for (const k of Object.keys(summary)) if (typeof summary[k] === 'number' && !Number.isFinite(summary[k])) summary[k] = '';
+    summary.date = isoDate(test.createdAt);
+    Cloud.pushDoc('pruebas_en_vivo', test.id, summary).catch(() => { /* queda pendiente */ });
+    $('liveCue').className = 'metronome';
+    $('liveCue').textContent = `Prueba terminada: ${fmtPct(st.acc)} de aciertos`;
+    toast(`Prueba guardada: ${st.ok} de ${st.n} ventanas bien (${fmtPct(st.acc)})`, 4000);
+    renderLiveHistory();
+  },
+};
+
+const fmtPct = (x) => (Number.isFinite(x) ? (x * 100).toFixed(1) + ' %' : '—');
+function liveTests() {
+  try { return JSON.parse(localStorage.getItem('liveTests') || '[]'); } catch (_) { return []; }
+}
+
+function setLiveUI(on) {
+  $('btnLiveStart').hidden = on;
+  $('btnLiveStop').hidden = !on;
+  $('liveTrials').disabled = on;
+  $('liveProgress').textContent = '';
+  for (const id of ['btnConnect', 'btnSim', 'btnNewSession']) if ($(id)) $(id).disabled = on;
+}
+
+function renderLive() {
+  if (!$('liveCard')) return;
+  const m = live.model;
+  let info;
+  if (!stream.mode) info = 'Conecta el ESP32 con el firmware <b>EMG_Modelo_BLE</b> (o usa el Simulador).';
+  else if (!m) info = '<span class="warn">Este ESP32 no manda decisiones del modelo. Carga el firmware <b>firmware/EMG_Modelo_BLE</b>.</span>';
+  else if (stream.mode === 'sim') info = `Simulador (datos falsos): la decisión se calcula en la app con el mismo umbral (${m.threshold} mV).`;
+  else info = `El ESP32 decide cada ${Math.round((m.win * 1000) / stream.fs)} ms con el modelo del Report 1: ` +
+    `<b>CONTRACCIÓN</b> si el RMS de emg_mV pasa de <b>${m.threshold} mV</b>. El LED azul de la placa se prende igual.`;
+  $('liveInfo').innerHTML = info;
+  $('btnLiveStart').disabled = !m;
+  renderLiveState();
+}
+
+function renderLiveState() {
+  const el = $('liveState');
+  if (!el) return;
+  const l = live.last, m = live.model;
+  const fresh = l && performance.now() - l.at < 1500;
+  el.textContent = fresh ? (l.pred ? 'CONTRACCIÓN' : 'REPOSO') : '—';
+  el.className = 'live-state' + (fresh ? (l.pred ? ' on' : ' off') : '');
+  $('liveRms').textContent = fresh ? `${l.rms.toFixed(1)} mV` : '—';
+  const thr = m?.threshold || 1;
+  $('liveRmsBar').style.width = fresh ? `${Math.min(100, (l.rms / (2 * thr)) * 100)}%` : '0%';
+  $('liveRmsBar').className = fresh && l.pred ? 'on' : '';
+  $('liveThr').textContent = m ? `umbral ${m.threshold} mV` : '';
+}
+
+function renderLiveStats() {
+  const st = live.stats(live.rows);
+  $('liveStats').innerHTML = !live.rows.length ? '' :
+    `Ventanas calificadas: <b>${st.n}</b> · aciertos <b>${fmtPct(st.acc)}</b> · ` +
+    `reposo ${st.restOk}/${st.restN} · contracción ${st.moveOk}/${st.moveN}`;
+}
+
+function liveCsv(t) {
+  const head = 'window,start_ms,end_ms,trial,phase,expected,model,correct,rms_mV';
+  const lines = t.rows.map((r) => [r.window, r.start_ms, r.end_ms, r.trial, r.phase,
+    r.expected === null ? '' : r.expected, r.model, r.expected === null ? '' : Number(r.model === r.expected), r.rms_mV].join(','));
+  return [head, ...lines].join('\n') + '\n';
+}
+
+function liveReport(t) {
+  const pct = (a, b) => (b ? ((a / b) * 100).toFixed(1) + ' %' : '—');
+  return `# Live test of the model #${t.number} (${t.project})
+
+- Date: ${fmtDate(t.createdAt)} (Monterrey time)
+- Participant: ${t.participant} · source: ${t.source} (${t.device})${t.recorded_by ? ` · run by ${t.recorded_by}` : ''}
+- Model: ${t.model}. Every ${t.window_ms} ms the ESP32 computes the RMS of emg_mV and answers "contraction" if it is above ${t.threshold_mV} mV (inference on the device).
+- Protocol: ${t.trials} trials of rest ${t.rest_s} s, warning ${t.warning_s} s, contraction ${t.move_s} s, rest ${t.between_s} s.
+- Scoring: as in training, only windows that fall completely in a rest or a contraction phase are scored; windows in the warning, in the rest just after the contraction, or across a change of phase are not.
+
+| | Value |
+|---|---|
+| Windows scored | ${t.windows_scored} |
+| Correct | ${t.correct} (**${pct(t.correct, t.windows_scored)}**) |
+| Balanced accuracy | ${Number.isFinite(t.balanced_accuracy) ? (t.balanced_accuracy * 100).toFixed(1) + ' %' : '—'} |
+| Rest windows right | ${t.rest_correct} of ${t.rest_windows} (${pct(t.rest_correct, t.rest_windows)}) |
+| Contraction windows right | ${t.move_correct} of ${t.move_windows} (${pct(t.move_correct, t.move_windows)}) |
+| Samples lost over Bluetooth | ${t.lost_samples} |
+
+Every window, with its phase, the expected class, the answer of the model and its RMS, is in the CSV of this test.
+`;
+}
+
+function renderLiveHistory() {
+  const list = $('liveHistory');
+  if (!list) return;
+  const tests = liveTests().filter((t) => t.project === state.project?.name);
+  list.innerHTML = '';
+  for (const t of tests) {
+    const el = document.createElement('div');
+    el.className = 'item';
+    el.innerHTML = `<div class="grow"><div class="title">Prueba #${t.number} · <b>${fmtPct(t.accuracy)}</b> de aciertos
+      ${t.source === 'simulador' ? ' <span class="pill sim">simulador</span>' : ''}</div>
+      <div class="small muted">${fmtDate(t.createdAt)} · ${t.trials} trials · ${t.windows_scored} ventanas ·
+      reposo ${t.rest_correct}/${t.rest_windows} · contracción ${t.move_correct}/${t.move_windows}</div></div>
+      <div class="actions">
+        <button class="btn" data-a="csv">CSV</button>
+        <button class="btn" data-a="md">Reporte</button>
+        <button class="btn danger ghost" data-a="del">Borrar</button>
+      </div>`;
+    const base = `prueba_en_vivo_${pad(t.number)}_${fileStamp(t.createdAt)}`;
+    el.querySelector('[data-a=csv]').onclick = () => download(new Blob([liveCsv(t)], { type: 'text/csv' }), base + '.csv');
+    el.querySelector('[data-a=md]').onclick = () => download(new Blob([liveReport(t)], { type: 'text/markdown' }), base + '.md');
+    el.querySelector('[data-a=del]').onclick = () => {
+      if (!confirm(`¿Borrar la prueba #${t.number}? También se quita de la nube.`)) return;
+      try { localStorage.setItem('liveTests', JSON.stringify(liveTests().filter((x) => x.id !== t.id))); } catch (_) { /* nada */ }
+      Cloud.remove(t.id, 'pruebas_en_vivo');
+      renderLiveHistory();
+    };
+    list.appendChild(el);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Flujo de datos (Bluetooth o simulador)
 // ---------------------------------------------------------------------------
 const stream = {
@@ -393,7 +652,20 @@ const stream = {
     if (this.buf.length > 4096) this.buf = ''; // basura sin '\n'
   },
 
+  // Muestras desde START (recibidas + perdidas): el mismo reloj que usa el ESP32 en las líneas M
+  frameCount() { return this.received + this.lost; },
+
   onLine(line) {
+    if (line.startsWith('#MODEL')) {          // firmware EMG_Modelo_BLE: #MODEL,threshold,<umbral mV>,<muestras>
+      const p = line.split(',');
+      live.setModel(Number(p[2]), Number(p[3]));
+      return;
+    }
+    if (line.startsWith('M,')) {              // decisión del modelo en el ESP32: M,<fin>,<rms x10>,<0|1>
+      const p = line.split(',');
+      live.onDecision(Number(p[1]), Number(p[2]) / this.scale, Number(p[3]) === 1);
+      return;
+    }
     if (line.startsWith('#INFO')) {
       const p = line.split(',');
       const fs = Number(p[2]);
@@ -415,6 +687,12 @@ const stream = {
 
     // Paquetes perdidos: se guardan como huecos (NaN = celda vacía en el CSV), no como ceros ni
     // repitiendo el último valor. Así la escala de tiempo sigue correcta y el hueco queda visible.
+    if (this.lastSeq === null && seq > 0 && seq < 500) {
+      // se perdió el primer paquete después de START: también es hueco (así el conteo coincide con el ESP32)
+      const fill = new Float32Array(seq * frames * nCh).fill(NaN);
+      this.lost += seq * frames;
+      this.push(fill, seq * frames, true);
+    }
     if (this.lastSeq !== null) {
       const missed = (seq - ((this.lastSeq + 1) & 0xffff) + 0x10000) & 0xffff;
       if (missed > 0 && missed < 500) {
@@ -480,6 +758,7 @@ const stream = {
     this.rx = await svc.getCharacteristic(NUS.rx);
     this.mode = 'ble';
     this.buf = ''; this.received = 0; this.lost = 0;
+    live.reset();
     this.configure(type.fs, type.channels, type.scale, device.name || type.namePrefix);
     this.tx.addEventListener('characteristicvaluechanged', (e) => this.onChunk(e.target.value));
     await this.tx.startNotifications();
@@ -494,6 +773,8 @@ const stream = {
     this.mode = null; this.rx = null; this.tx = null;
     setBadge('Desconectado', 'off');
     if (recorder.active) recorder.stop(true);
+    if (live.active || live.counting) live.stop('Se perdió la conexión: la prueba no se guardó');
+    live.reset();
     toast('Se perdió la conexión Bluetooth');
     updateStreamInfo();
     updateRecordButton();
@@ -508,13 +789,21 @@ const stream = {
     const batch = Math.max(1, Math.round(type.fs * 0.02)); // un paquete cada 20 ms
     this.simSeq = 0; this.simT = 0;
     const isEmg = state.project.type === 'emg';
+    live.reset();
+    if (isEmg) live.setModel(SIM_MODEL.threshold, SIM_MODEL.win);
+    const simWin = [];
+    let simFrames = 0;
     this.simTimer = setInterval(() => {
       const vals = [];
       for (let i = 0; i < batch; i++) {
         const t = this.simT; this.simT += 1 / type.fs;
         if (isEmg) {
           let env;
-          if (recorder.active && recorder.protocol) {
+          const tl = live.active ? (this.frameCount() + i - live.startFrame) / type.fs : -1;
+          if (tl >= 0 && tl < live.totalFrames / type.fs) {
+            // prueba en vivo: actividad solo en la ventana de contracción
+            env = 6 + (phaseAt(tl, live.protocol).ph === 2 ? 120 : 0);
+          } else if (recorder.active && recorder.protocol) {
             // protocolo: actividad solo en la ventana de movimiento
             const { ph } = phaseAt((recorder.pos + i) / type.fs, recorder.protocol);
             env = 6 + (ph === 2 ? 120 : 0);
@@ -527,12 +816,21 @@ const stream = {
           const v = env * (Math.random() * 2 - 1) * (0.6 + 0.4 * Math.sin(2 * Math.PI * 80 * t));
           if (this.channels.length === 2) vals.push(Math.round((1650 + v) * type.scale));  // raw_mV
           vals.push(Math.round(v * type.scale));
+          simWin.push(Math.round(v * type.scale) / type.scale);
         } else {
           vals.push(...this.channels.map(() => 0));
         }
       }
       this.onLine(`D,${this.simSeq},${vals.join(',')}`);
       this.simSeq = (this.simSeq + 1) & 0xffff;
+      simFrames += batch;
+      // el "modelo" del simulador: igual que el ESP32 (RMS de 250 muestras contra el umbral)
+      while (isEmg && simWin.length >= SIM_MODEL.win) {
+        const w = simWin.splice(0, SIM_MODEL.win);
+        const rms = Math.sqrt(w.reduce((a, x) => a + x * x, 0) / w.length);
+        const end = simFrames - simWin.length;
+        this.onLine(`M,${end},${Math.round(rms * type.scale)},${rms > SIM_MODEL.threshold ? 1 : 0}`);
+      }
     }, 20);
     setBadge('Simulador', 'sim');
     toast('Simulador activo: datos falsos solo para probar la app');
@@ -1081,6 +1379,7 @@ const emgRange = () => (state.project?.type === 'emg' ? plotScale : 0);
 
 function plotLoop() {
   const isEmg = state.project?.type === 'emg';
+  if (state.view === 'project') live.tick();
   if (state.view === 'project' || state.view === 'folder') {
     const cv = state.view === 'project' ? $('livePlot') : $('folderPlot');
     if (stream.ring) {
@@ -1164,6 +1463,7 @@ function updateStreamInfo() {
   $('btnConnect').textContent = stream.mode === 'ble' ? 'Desconectar' : 'Conectar';
   $('btnSim').textContent = stream.mode === 'sim' ? 'Detener simulador' : 'Simulador';
   $('projDeviceSel').disabled = !!stream.mode;
+  renderLive();
 }
 
 function show(view, push = true) {
@@ -1285,6 +1585,8 @@ async function renderProject() {
 
   const recs = await DB.recordings(p.id);
   const proto = isProto(p);
+  $('liveCard').hidden = !proto;
+  if (proto) { renderLive(); renderLiveHistory(); }
   $('protoCard').hidden = !proto;
   $('sessionGrid').hidden = !proto;
   $('btnNewSession').hidden = !proto;
@@ -1591,6 +1893,7 @@ async function goBack() {
 
 async function handleNav(st) {
   if (recorder.active || recorder.counting) recorder.cancel('Grabación cancelada');
+  if (live.active || live.counting) live.stop('Prueba en vivo cancelada');
   if (!st || st.view === 'home') {
     await stream.stop();
     state.project = null; state.movement = null; state.device = null;
@@ -1742,6 +2045,12 @@ function bindEvents() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && recorder.active) toast('Mantén la app abierta mientras grabas');
   });
+
+  // Prueba del modelo en vivo
+  $('liveTrials').innerHTML = LIVE_TRIALS.map((n) => `<option value="${n}"${n === 10 ? ' selected' : ''}>${n} trials</option>`).join('');
+  $('btnLiveStart').onclick = () => live.start();
+  $('btnLiveStop').onclick = () => live.stop('Prueba detenida: no se guardó');
+  setInterval(() => { if (state.view === 'project') renderLiveState(); }, 500);
 
   // Historial del equipo
   $('historyWho').value = Cloud.who;

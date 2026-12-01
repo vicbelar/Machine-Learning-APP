@@ -101,6 +101,20 @@ Live test, 23 November 2026, on member M02 (P01, the person of the dataset), two
 
 **Evidence:** `firmware/emg_model/emg_model.h`, `firmware/EMG_Modelo/`, the live test video (submitted in Canvas).
 
+**Final live test of the model (app).** The ESP32 runs `firmware/EMG_Modelo_BLE`: every 250 ms it computes the RMS,
+applies the model on the board and sends the decision by Bluetooth to the app Captura ML (card *Prueba del modelo en
+vivo*, see `APP.md`). The app repeats the protocol of the dataset with beeps and scores each decision against the
+phase, with the same rule as in training (only windows completely inside a rest or a contraction). Done on member M02
+(P01).
+
+**Video of the live test:** https://youtu.be/4UGfItZuQ5c
+
+**Evidence:** `firmware/EMG_Modelo_BLE/`, `APP.md`, the [video of the live test](https://youtu.be/4UGfItZuQ5c).
+
+## Individual part (final delivery)
+Each member uploads the evidence of the live test to a cloud platform and writes a short report with technical
+terms. The guide, the facts we all use and a glossary (English → Spanish) are in [`individual/README.md`](individual/README.md).
+
 ## What comes next
 Save one record per session in Firebase Cloud Firestore (see `DECISIONS.md`, part 9). Our decisions about the tool, the features, the model and the route are in `DECISIONS.md`. The rationale of each member is in `rationale/`, and a screenshot of each member's AI tool is in `ai-tools/`.
 
@@ -120,10 +134,12 @@ Read `PROTOCOL.md`. Load `firmware/EMG_Captura_BLE` on the ESP32, open the app [
 | `code/train_model.py` | compares the three models of `DECISIONS.md` on the training sessions (`results/selection.md`); with `--test`, opens S05 and S06 once and writes the model in C for the ESP32 |
 | `results/` | `selection.md` (model choice, training only) and `test_result.md` (the one test on S05 and S06: 82.8 % right) |
 | `firmware/emg_model/emg_model.h` | the chosen model (RMS threshold) in C for the ESP32 |
+| `firmware/EMG_Modelo_BLE/` | the live test: the ESP32 runs the model every 250 ms, lights its LED on a contraction and sends each decision to the app (see `APP.md`) |
 | `index.html`, `app.js`, `style.css`, `APP.md` | the recording app Captura ML and how to use it |
 | `firmware/EMG_Captura_BLE/` | the ESP32 code that reads the EMG and sends it to the app (to record the dataset) |
 | `firmware/EMG_Modelo/` | the ESP32 code that runs the model on the board (`emg_model.h`) and sends its answer to the whale monitor |
 | `cue/`, `figures/` | cue video, electrode photos (no faces), figures |
+| `individual/` | the individual part of the final delivery: guide, facts and glossary |
 
 ## Versions
 Two versions are marked on GitHub: **v0-first** and **v1-report**. See `CHANGELOG.md`.
