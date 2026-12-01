@@ -30,7 +30,7 @@
 #include "motor_protocol.h"
 
 // ---- Configuration ------------------------------------------------------------
-constexpr int EMG_PIN = 35;   // ADC1 (works with Wi-Fi / ESP-NOW on)
+constexpr int EMG_PIN = 34;   // ADC1 (works with Wi-Fi / ESP-NOW on)
 constexpr int LED_PIN = 2;    // built-in LED of the ESP32 DevKit (-1 = none)
 
 // Broadcast: works without knowing the MAC of the screen.
